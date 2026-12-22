@@ -3243,7 +3243,7 @@ setTimeout(function(){
 
 
 /* ---------- 交换日记：L 每天 23:00 写一篇，整篇批注 ---------- */
-var DIARY_MAX = 100;
+var DIARY_MAX = 200;
 var diaryBusy = false, diaryFailAt = 0, diaryActionKey = "";
 var diaryDlg = $("diaryDlg");
 
@@ -3306,6 +3306,9 @@ function diaryDayMemory(d){
 function diaryShort(t, max){
   t = String(t || "").replace(/\s+/g, " ").trim();
   if(t.length <= max) return t;
+  var cut = t.slice(0, max);
+  var last = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf("！"), cut.lastIndexOf("？"), cut.lastIndexOf("；"), cut.lastIndexOf("…"));
+  if(last >= Math.floor(max * 0.55)) return cut.slice(0, last + 1).trim();
   return t.slice(0, max - 1).replace(/[\s，。；、,.!！?？]+$/, "") + "…";
 }
 function diaryGenerateL(d){
@@ -3314,14 +3317,64 @@ function diaryGenerateL(d){
     "现在请用 L 的口吻，写一篇日期为 " + d + " 的交换日记。",
     "只写这一天的日记。不要参考或提到以前的日记，不要读取聊天记录，不要编造没有发生的事。",
     notes ? "下面是自动记忆里关于这一天的内容。只以这些记录为事实依据，不要逐条照抄，也不要提到“自动记忆”：" : "自动记忆里没有找到这一天的具体记录。就写一篇安静的、只属于这一天的日记，不要编造具体事件。",
-    "要求：第一人称；一整篇，最多 " + DIARY_MAX + " 字（含标点）；可以写这一天的心情和想对" + who() + "说的话；不要写标题、日期、项目符号、动作旁白，也不要出戏。"
+    "要求：第一人称；一整篇，约 150 到 200 字，最多 " + DIARY_MAX + " 字（含标点）；尽量在完整句子上收尾；可以写这一天的心情和想对" + who() + "说的话；不要写标题、日期、项目符号、动作旁白，也不要出戏。"
   ];
   if(notes) parts.push(notes);
   var rules = persona() + "\n\n" + parts.join("\n");
-  return callClaude(rules, [{role: "user", content: "写这一天的日记。"}], {model: line().chat, maxTokens: 300, noThink: true}).then(function(res){
+  return callClaude(rules, [{role: "user", content: "写这一天的日记。"}], {model: line().chat, maxTokens: 500, noThink: true}).then(function(res){
     var t = String((res && res.text) || "").trim();
     if(!t) throw new Error("diary empty");
     return diaryShort(t, DIARY_MAX);
+  });
+}
+function diaryContinueBase(e){
+  return String(e.text || "").replace(/(?:…|\.{3})+$/, "").trim();
+}
+function diaryGenerateContinuation(e){
+  var base = diaryContinueBase(e);
+  var remaining = Math.max(20, DIARY_MAX - base.length);
+  var notes = diaryDayMemory(e.date);
+  var parts = [
+    "这是你（L）当天已经写下的一篇交换日记，可能被截断。",
+    "请接着这篇日记的最后一句继续往下写，用 L 的口吻；不要重复或改写前面已经写的内容，不要另起一篇。",
+    "只输出续写部分；不要输出标题、日期、项目符号、动作旁白，不要出戏。",
+    "整篇最多 " + DIARY_MAX + " 字（含标点）；前面已有 " + base.length + " 字，续写最多约 " + remaining + " 字。尽量在完整句子上收尾。",
+    "已经写好的部分：\n" + base
+  ];
+  if(notes) parts.push("当天自动记忆（只作事实参考，不要提到“自动记忆”）：\n" + notes);
+  var rules = persona() + "\n\n" + parts.join("\n");
+  return callClaude(rules, [{role: "user", content: "续写这篇日记。"}], {model: line().chat, maxTokens: 300, noThink: true}).then(function(res){
+    var s = String((res && res.text) || "").trim();
+    if(base && s.indexOf(base) === 0) s = s.slice(base.length).trim();
+    s = s.replace(/^[\s“”"'，。；、,.!！?？…]+/, "");
+    if(!s) throw new Error("continuation empty");
+    return s;
+  });
+}
+function diaryContinueL(date){
+  var e = diaryFind(date, "l");
+  if(!e || e.note || e.lReply || diaryActionKey) return;
+  if(e.text.length >= DIARY_MAX - 20) return;
+  if(!state.key){ diarySetStatus("先填好 API key。"); return; }
+  diaryActionKey = "continue:" + date;
+  diarySetStatus("L 正在把这篇日记补完…");
+  renderDiary(false);
+  diaryGenerateContinuation(e).then(function(s){
+    var cur = diaryFind(date, "l");
+    if(cur && !cur.note && !cur.lReply){
+      var full = diaryShort(diaryContinueBase(cur) + s, DIARY_MAX);
+      if(full.length > cur.text.length){
+        cur.text = full;
+        cur.at = Date.now();
+        diarySave();
+      }
+    }
+    diarySetStatus("");
+  }).catch(function(err){
+    diarySetStatus("没有成功：" + ((err && err.message) || "网络错误"));
+  }).then(function(){
+    diaryActionKey = "";
+    renderDiary(false);
   });
 }
 function diaryGenerateAnnotation(e){
@@ -3469,6 +3522,21 @@ function diaryRenderList(){
     body.textContent = e.text;
     card.appendChild(body);
     if(e.author === "l"){
+      if(!e.note && !e.lReply && e.text.length < DIARY_MAX - 20){
+        if(diaryActionKey === "continue:" + e.date){
+          var cwait = document.createElement("p");
+          cwait.className = "tip";
+          cwait.textContent = "L 正在把这篇日记补完…";
+          card.appendChild(cwait);
+        }else{
+          var cbtn = document.createElement("button");
+          cbtn.className = "ghost";
+          cbtn.type = "button";
+          cbtn.textContent = "续写";
+          cbtn.addEventListener("click", function(){ diaryContinueL(e.date); });
+          card.appendChild(cbtn);
+        }
+      }
       if(e.note){
         var note = document.createElement("p");
         note.style.cssText = "white-space:pre-wrap;margin:6px 0;line-height:1.55;";
