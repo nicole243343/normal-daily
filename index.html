@@ -3311,24 +3311,61 @@ function diaryShort(t, max){
   if(last >= Math.floor(max * 0.55)) return cut.slice(0, last + 1).trim();
   return t.slice(0, max - 1).replace(/[\s，。；、,.!！?？]+$/, "") + "…";
 }
+function diaryCleanL(t){
+  var s = String(t || "");
+  s = s.replace(/\[[^\[\]\n]{1,30}[:：][^\[\]\n]*\]/g, "");
+  s = s.replace(/\[(?:表情|距离|动作|语气|神态|心情|地点|时间|姿态|衣着|状态|好感|情欲)[^\]\n]*\]/g, "");
+  s = s.replace(/\*[^*\n]{1,300}\*/g, "");
+  s = s.replace(/（[^（）\n]{1,300}）/g, "");
+  s = s.replace(/\([^()\n]{1,300}\)/g, "");
+  s = s.replace(/[ \t]+/g, " ");
+  s = s.replace(/\s*\n+\s*/g, "\n");
+  s = s.replace(/^[\s“”"'‘’]+|[\s“”"'‘’]+$/g, "");
+  return s.trim();
+}
+function diaryLimitSentences(t, n){
+  var s = String(t || "").trim();
+  if(!s) return "";
+  var parts = s.match(/[^。！？!?]+[。！？!?]+|[^。！？!?]+$/g) || [s];
+  parts = parts.map(function(x){ return x.trim(); }).filter(Boolean);
+  if(parts.length > n) s = parts.slice(0, n).join("").trim();
+  return s;
+}
+function diaryNormalizeStoredL(){
+  var changed = false;
+  diaryAll().forEach(function(e){
+    if(e.author === "l"){
+      var t = diaryShort(diaryCleanL(e.text), DIARY_MAX);
+      if(t && t !== e.text){ e.text = t; changed = true; }
+      if(e.lReply){
+        var r = diaryLimitSentences(diaryCleanL(e.lReply), 2);
+        if(r && r !== e.lReply){ e.lReply = r; changed = true; }
+      }
+    }else if(e.lNote){
+      var n = diaryLimitSentences(diaryCleanL(e.lNote), 2);
+      if(n && n !== e.lNote){ e.lNote = n; changed = true; }
+    }
+  });
+  if(changed) diarySave();
+}
 function diaryGenerateL(d){
   var notes = diaryDayMemory(d);
   var parts = [
     "现在请用 L 的口吻，写一篇日期为 " + d + " 的交换日记。",
     "只写这一天的日记。不要参考或提到以前的日记，不要读取聊天记录，不要编造没有发生的事。",
     notes ? "下面是自动记忆里关于这一天的内容。只以这些记录为事实依据，不要逐条照抄，也不要提到“自动记忆”：" : "自动记忆里没有找到这一天的具体记录。就写一篇安静的、只属于这一天的日记，不要编造具体事件。",
-    "要求：第一人称；一整篇，约 150 到 200 字，最多 " + DIARY_MAX + " 字（含标点）；尽量在完整句子上收尾；可以写这一天的心情和想对" + who() + "说的话；不要写标题、日期、项目符号、动作旁白，也不要出戏。"
+    "要求：第一人称；一整篇，约 150 到 200 字，最多 " + DIARY_MAX + " 字（含标点）；尽量在完整句子上收尾；可以写这一天的心情和想对" + who() + "说的话；不要写标题、日期、项目符号、动作旁白、括号动作，不要出现 [表情:...]、[距离:...] 这类方括号标签，也不要出戏。"
   ];
   if(notes) parts.push(notes);
   var rules = persona() + "\n\n" + parts.join("\n");
   return callClaude(rules, [{role: "user", content: "写这一天的日记。"}], {model: line().chat, maxTokens: 500, noThink: true}).then(function(res){
     var t = String((res && res.text) || "").trim();
     if(!t) throw new Error("diary empty");
-    return diaryShort(t, DIARY_MAX);
+    return diaryShort(diaryCleanL(t), DIARY_MAX);
   });
 }
 function diaryContinueBase(e){
-  return String(e.text || "").replace(/(?:…|\.{3})+$/, "").trim();
+  return String(diaryCleanL(e.text)).replace(/(?:…|\.{3})+$/, "").trim();
 }
 function diaryGenerateContinuation(e){
   var base = diaryContinueBase(e);
@@ -3337,7 +3374,7 @@ function diaryGenerateContinuation(e){
   var parts = [
     "这是你（L）当天已经写下的一篇交换日记，可能被截断。",
     "请接着这篇日记的最后一句继续往下写，用 L 的口吻；不要重复或改写前面已经写的内容，不要另起一篇。",
-    "只输出续写部分；不要输出标题、日期、项目符号、动作旁白，不要出戏。",
+    "只输出续写部分；不要输出标题、日期、项目符号、动作旁白、括号动作，不要出现 [表情:...]、[距离:...] 这类方括号标签，不要出戏。",
     "整篇最多 " + DIARY_MAX + " 字（含标点）；前面已有 " + base.length + " 字，续写最多约 " + remaining + " 字。尽量在完整句子上收尾。",
     "已经写好的部分：\n" + base
   ];
@@ -3347,6 +3384,7 @@ function diaryGenerateContinuation(e){
     var s = String((res && res.text) || "").trim();
     if(base && s.indexOf(base) === 0) s = s.slice(base.length).trim();
     s = s.replace(/^[\s“”"'，。；、,.!！?？…]+/, "");
+    s = diaryCleanL(s);
     if(!s) throw new Error("continuation empty");
     return s;
   });
@@ -3380,14 +3418,15 @@ function diaryContinueL(date){
 function diaryGenerateAnnotation(e){
   var parts = [
     "这是一篇" + who() + "写的交换日记，日期是 " + e.date + "。",
-    "请只用 L 的口吻，针对这一整篇日记写一条批注。",
+    "请只用 L 的口吻，针对这一整篇日记写一条批注。只写 1 到 2 句话，短一点，纯口语。",
     "只根据这篇日记的内容回复。不要读取或引用任何自动记忆、聊天记录、旧日记或日记之外的事实；不要编造她没有写的内容。",
-    "只输出批注正文，不要标题、日期、项目符号、动作旁白，也不要出戏。",
+    "只输出批注正文，不要标题、日期、项目符号、动作旁白、括号动作、*动作*，不要出现 [表情:...]、[距离:...] 这类方括号标签，也不要出戏。",
     "日记正文：\n" + e.text
   ];
   var rules = persona() + "\n\n" + parts.join("\n");
-  return callClaude(rules, [{role: "user", content: "写这条批注。"}], {model: line().chat, maxTokens: 600, noThink: true}).then(function(res){
+  return callClaude(rules, [{role: "user", content: "写这条批注。"}], {model: line().chat, maxTokens: 250, noThink: true}).then(function(res){
     var t = String((res && res.text) || "").trim();
+    t = diaryLimitSentences(diaryCleanL(t), 2);
     if(!t) throw new Error("annotation empty");
     return t;
   });
@@ -3397,13 +3436,14 @@ function diaryGenerateReply(e){
     "这是你自己写的一篇交换日记，日期是 " + e.date + "。",
     "下面是" + who() + "写给你的整篇批注。请用 L 的口吻回复她这一条批注。",
     "只根据这篇日记和她这条批注回复。不要读取或引用任何自动记忆、聊天记录、旧日记或其他信息；不要编造。",
-    "只输出回复正文，不要标题、日期、项目符号、动作旁白，也不要出戏。",
+    "只写 1 到 2 句话，短一点，纯口语；只输出回复正文，不要标题、日期、项目符号、动作旁白、括号动作、*动作*，不要出现 [表情:...]、[距离:...] 这类方括号标签，也不要出戏。",
     "你的日记：\n" + e.text,
     "她的批注：\n" + e.note
   ];
   var rules = persona() + "\n\n" + parts.join("\n");
-  return callClaude(rules, [{role: "user", content: "回复她的这条批注。"}], {model: line().chat, maxTokens: 600, noThink: true}).then(function(res){
+  return callClaude(rules, [{role: "user", content: "回复她的这条批注。"}], {model: line().chat, maxTokens: 250, noThink: true}).then(function(res){
     var t = String((res && res.text) || "").trim();
+    t = diaryLimitSentences(diaryCleanL(t), 2);
     if(!t) throw new Error("reply empty");
     return t;
   });
@@ -3611,6 +3651,7 @@ function renderDiary(force){
   diaryRenderList();
 }
 function diaryInit(){
+  diaryNormalizeStoredL();
   $("openDiary").addEventListener("click", function(){
     diarySetStatus("");
     closeDlg(hist);
